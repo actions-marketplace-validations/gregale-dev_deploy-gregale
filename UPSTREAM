@@ -1,0 +1,4 @@
+repository=poyrazK/faas
+path=.github/actions/deploy
+tag=v0.1.18-rc.406
+commit=d1848830661f763fa9a3ec5d6fc8155015511a67

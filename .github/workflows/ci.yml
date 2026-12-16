@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: for f in src/*.sh scripts/*.sh; do bash -n "$f"; done
+      - run: node --test test/action.test.mjs
+
+  # Runs the Action itself on a real runner: installs the pinned CLI, stages
+  # the scripts, validates, and sends one deploy request with a key that
+  # cannot work. The API must refuse it, and the Action must fail cleanly.
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - id: deploy
+        uses: ./
+        continue-on-error: true
+        with:
+          app: ci-smoke-does-not-exist
+          api-key: not-a-real-key
+          ref: ${{ github.sha }}
+          wait: "false"
+      - name: Expect a clean refusal
+        env:
+          OUTCOME: ${{ steps.deploy.outcome }}
+          CLI_VERSION: ${{ steps.deploy.outputs.cli-version }}
+          DEPLOYMENT_ID: ${{ steps.deploy.outputs.deployment-id }}
+        run: |
+          test "$OUTCOME" = "failure"
+          test -n "$CLI_VERSION"
+          test -z "$DEPLOYMENT_ID"

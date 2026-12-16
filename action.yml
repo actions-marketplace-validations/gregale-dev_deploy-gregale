@@ -1,0 +1,157 @@
+name: "Deploy to Gregale"
+description: "Deploy an app to Gregale scale-to-zero microVMs from the workflow's commit, wait until it is live, and report a check"
+author: "Gregale"
+branding:
+  icon: "upload-cloud"
+  color: "green"
+
+# Composite Action. The Gregale CLI is installed by gregale-dev/setup-gregale;
+# src/run.sh, src/cli.sh and src/annotate.sh are unmodified copies of the
+# deploy scripts in Gregale's main repository (see UPSTREAM and
+# scripts/sync-upstream.sh). src/prepare.sh stages the layout they expect.
+
+inputs:
+  app:
+    description: "App slug to deploy"
+    required: true
+  api-key:
+    description: "Optional Gregale API key. Omit to use GitHub OIDC (requires permissions: id-token: write)."
+    required: false
+    default: ""
+  oidc-audience:
+    description: "Audience requested from GitHub and sent to Gregale's OIDC exchange"
+    required: false
+    default: "gregale"
+  api-base:
+    description: "Gregale API base URL"
+    required: false
+    default: "https://api.gregale.dev"
+  repo:
+    description: "OWNER/NAME of the source GitHub repository (defaults to the workflow's repository)"
+    required: false
+    default: ""
+  ref:
+    description: "Branch, tag, or 40-character SHA to deploy (defaults to the workflow's commit)"
+    required: false
+    default: ""
+  environment:
+    description: "Registered Gregale project environment to deploy into; omit for the app's default scope"
+    required: false
+    default: ""
+  format:
+    description: "Source format passed to Gregale (only tarball is supported)"
+    required: false
+    default: "tarball"
+  wait:
+    description: "If true, block until the deployment is live or fails; false queues it and returns"
+    required: false
+    default: "true"
+  wait-timeout:
+    description: "Maximum seconds to wait for the deployment to settle (only used when wait is true)"
+    required: false
+    default: "1200"
+  rollout:
+    description: "Production rollout mode: standard, or safe for a health-gated canary (available on every plan)"
+    required: false
+    default: "standard"
+  reason:
+    description: "Free-text deploy reason, up to 280 characters, recorded on the deployment"
+    required: false
+    default: ""
+  tag:
+    description: "Annotation tag: incident_recovery, hotfix, scheduled_maintenance, compliance_hold, or partner_request"
+    required: false
+    default: ""
+  deployed-by:
+    description: "Operator label recorded on the deployment (defaults to the GitHub actor)"
+    required: false
+    default: ""
+  pr-number:
+    description: "Pull request number recorded on the deployment (defaults to the current pull request)"
+    required: false
+    default: ""
+  cli-version:
+    description: "Gregale CLI version to run, or 'latest'. Defaults to the release these scripts were taken from."
+    required: false
+    default: "v0.1.18-rc.406" # cli-version-pin
+
+outputs:
+  deployment-id:
+    description: "The new deployment id (32-character hex)"
+    value: ${{ steps.deploy.outputs.deployment-id }}
+  app-slug:
+    description: "Echo of the app input"
+    value: ${{ steps.deploy.outputs.app-slug }}
+  status:
+    description: "Observed deployment status: live, queued, skipped, failed, cancelled, superseded, or timeout"
+    value: ${{ steps.deploy.outputs.status }}
+  rollout:
+    description: "Selected rollout mode: standard or safe"
+    value: ${{ steps.deploy.outputs.rollout }}
+  url:
+    description: "URL of the deployment record on the Gregale API"
+    value: ${{ steps.deploy.outputs.url }}
+  check-run-id:
+    description: "GitHub Check Run id created for the deployment (empty without checks: write)"
+    value: ${{ steps.deploy.outputs.check-run-id }}
+  cli-version:
+    description: "Version of the Gregale CLI that ran the deployment"
+    value: ${{ steps.deploy.outputs.cli-version }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Install the Gregale CLI
+      id: cli
+      uses: gregale-dev/setup-gregale@b55d041ca6bfd90fe9fd740388fab12884f1d174 # v1.0.3
+      with:
+        version: ${{ inputs.cli-version }}
+    - name: Prepare
+      id: prepare
+      shell: bash
+      # Expressions go through env, never into the run string.
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        GREGALE_BIN: ${{ steps.cli.outputs.bin-path }}
+        GREGALE_CLI_VERSION: ${{ steps.cli.outputs.version }}
+      run: bash "$ACTION_PATH/src/prepare.sh"
+    - name: Validate inputs
+      shell: bash
+      env:
+        ACTION_PATH: ${{ steps.prepare.outputs.path }}
+        FAAS_TOKEN: ${{ inputs.api-key }}
+        INPUT_APP: ${{ inputs.app }}
+        INPUT_FORMAT: ${{ inputs.format }}
+        INPUT_ENVIRONMENT: ${{ inputs.environment }}
+        INPUT_ROLLOUT: ${{ inputs.rollout }}
+      run: bash "$ACTION_PATH/src/run.sh" validate
+    - name: Deploy
+      id: deploy
+      shell: bash
+      env:
+        ACTION_PATH: ${{ steps.prepare.outputs.path }}
+        FAAS_API: ${{ inputs.api-base }}
+        FAAS_TOKEN: ${{ inputs.api-key }}
+        INPUT_APP: ${{ inputs.app }}
+        INPUT_REPO: ${{ inputs.repo || github.repository }}
+        INPUT_REF: ${{ inputs.ref || github.sha }}
+        INPUT_REF_EXPLICIT: ${{ inputs.ref != '' }}
+        INPUT_ENVIRONMENT: ${{ inputs.environment }}
+        INPUT_FORMAT: ${{ inputs.format }}
+        INPUT_WAIT: ${{ inputs.wait }}
+        INPUT_WAIT_TIMEOUT: ${{ inputs.wait-timeout }}
+        INPUT_ROLLOUT: ${{ inputs.rollout }}
+        INPUT_OIDC_AUDIENCE: ${{ inputs.oidc-audience }}
+        # The Check Run is best-effort: it needs checks: write, the deploy does not.
+        GITHUB_TOKEN: ${{ github.token }}
+        INPUT_REASON: ${{ inputs.reason }}
+        INPUT_TAG: ${{ inputs.tag }}
+        INPUT_DEPLOYED_BY: ${{ inputs.deployed-by || github.actor }}
+        INPUT_PR_NUMBER: ${{ inputs.pr-number || github.event.pull_request.number }}
+      run: bash "$ACTION_PATH/src/run.sh" deploy
+    - name: Annotate on failure
+      if: failure()
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+      run: bash "$ACTION_PATH/src/annotate.sh"
